@@ -1,0 +1,7 @@
+/vendor/
+composer.lock
+/.idea/
+/.vscode/
+*.log
+*.pid
+.DS_Store

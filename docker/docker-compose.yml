@@ -1,0 +1,52 @@
+services:
+  register:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: kcp-gw-register
+    restart: unless-stopped
+    environment:
+      REGISTER_LISTEN: "text://0.0.0.0:1236"
+      GW_SECRET: "${GW_SECRET:-change-me-secret}"
+    command: ["php", "/app/examples/start_register.php", "start"]
+
+  kcp-gateway:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: kcp-gw-edge
+    restart: unless-stopped
+    depends_on:
+      - register
+    ports:
+      - "${KCP_PORT:-9000}:9000/udp"
+    environment:
+      KCP_LISTEN: "udp://[::]:9000"
+      WORKERS: "${GATEWAY_WORKERS:-4}"
+      START_PORT: "2900"
+      REGISTER_ADDR: "register:1236"
+      GW_SECRET: "${GW_SECRET:-change-me-secret}"
+      CRYPTO_PASS: "${CRYPTO_PASS:-demo-pass}"
+      CRYPTO_SALT: "${CRYPTO_SALT:-demo-salt}"
+      FEC_DS: "${FEC_DS:-4}"
+      FEC_PS: "${FEC_PS:-2}"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    command: ["php", "/app/examples/start_gateway.php", "start"]
+
+  business-worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: kcp-gw-business
+    restart: unless-stopped
+    depends_on:
+      - register
+      - kcp-gateway
+    environment:
+      WORKERS: "${BIZ_WORKERS:-8}"
+      REGISTER_ADDR: "register:1236"
+      GW_SECRET: "${GW_SECRET:-change-me-secret}"
+    command: ["php", "/app/examples/start_business.php", "start"]

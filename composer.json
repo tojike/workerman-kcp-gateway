@@ -1,0 +1,53 @@
+{
+    "name": "tojike/workerman-kcp-gateway",
+    "type": "library",
+    "description": "Distributed Register + KcpGateway + BusinessWorker framework built on tojike/workerman-kcp with OOB, epoch-safe client_id, sticky routing, zero-downtime business reload, and external push API.",
+    "keywords": [
+        "workerman",
+        "gateway-worker",
+        "kcp",
+        "kcp-gateway",
+        "udp",
+        "fec",
+        "aes-gcm",
+        "realtime",
+        "im",
+        "game-server"
+    ],
+    "homepage": "https://github.com/tojike/workerman-kcp-gateway",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "tojike",
+            "homepage": "https://github.com/tojike",
+            "role": "Developer"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/tojike/workerman-kcp-gateway/issues",
+        "source": "https://github.com/tojike/workerman-kcp-gateway"
+    },
+    "require": {
+        "php": ">=8.1",
+        "ext-json": "*",
+        "ext-openssl": "*",
+        "ext-sockets": "*",
+        "workerman/workerman": "^5.0",
+        "tojike/workerman-kcp": "^1.1"
+    },
+    "suggest": {
+        "ext-event": "Strongly recommended for high-concurrency Linux production (libevent).",
+        "ext-pcntl": "Required for multi-worker processes and BusinessWorker hot reload on Linux.",
+        "ext-posix": "Required for multi-worker daemon mode on Linux.",
+        "ext-opcache": "Recommended with PHP 8.3+ Tracing JIT for maximum KCP+FEC throughput."
+    },
+    "autoload": {
+        "psr-4": {
+            "Workerman\\KcpGateway\\": "src/"
+        }
+    },
+    "scripts": {
+        "test": "php tests/unit_test.php",
+        "test:integration": "php tests/integration_test.php"
+    }
+}
