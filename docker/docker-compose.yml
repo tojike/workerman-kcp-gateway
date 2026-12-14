@@ -1,5 +1,6 @@
 services:
   register:
+    image: workerman-kcp-gateway:local
     build:
       context: ..
       dockerfile: docker/Dockerfile
@@ -11,15 +12,13 @@ services:
     command: ["php", "/app/examples/start_register.php", "start"]
 
   kcp-gateway:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
+    image: workerman-kcp-gateway:local
     container_name: kcp-gw-edge
     restart: unless-stopped
     depends_on:
       - register
     ports:
-      - "${KCP_PORT:-9000}:9000/udp"
+      - "${KCP_PORT:-19000}:9000/udp"
     environment:
       KCP_LISTEN: "udp://[::]:9000"
       WORKERS: "${GATEWAY_WORKERS:-4}"
@@ -37,9 +36,7 @@ services:
     command: ["php", "/app/examples/start_gateway.php", "start"]
 
   business-worker:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
+    image: workerman-kcp-gateway:local
     container_name: kcp-gw-business
     restart: unless-stopped
     depends_on:

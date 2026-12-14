@@ -96,7 +96,7 @@ php examples/start_business.php start -d
 php examples/start_business.php reload
 ```
 
-Or launch the multi-container Linux `ext-event` cluster via Docker Compose:
+Or launch the multi-container Linux `ext-event` cluster via Docker Compose (maps host **`19000/udp`** by default to avoid conflicting with `workerman-kcp`'s `9000/udp`):
 
 ```bash
 cd docker
@@ -135,6 +135,7 @@ $snmp = Gateway::getGatewaySnmp();
 composer install
 composer test              # Unit tests (ClientId, binary Protocol, Context)
 composer test:integration  # Multi-process live E2E tests (Register + KcpGateway + BusinessWorker + AsyncKcpConnection)
+node tests/ts/gateway_e2e.ts --host 127.0.0.1 --port 19000  # 11-scenario zero-dep TypeScript E2E against Docker cluster
 ```
 
 ---

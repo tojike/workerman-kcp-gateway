@@ -29,6 +29,7 @@ class Events
             'type' => 'welcome',
             'client_id' => $clientId,
             'conv' => $conv,
+            'biz_pid' => getmypid(),
         ], JSON_UNESCAPED_SLASHES));
     }
 
@@ -41,6 +42,15 @@ class Events
         }
 
         switch ($req['cmd'] ?? '') {
+            case 'ping':
+                Gateway::sendToClient($clientId, json_encode([
+                    'type' => 'pong',
+                    'seq' => $req['seq'] ?? 0,
+                    'ts' => $req['ts'] ?? 0,
+                    'biz_pid' => getmypid(),
+                ], JSON_UNESCAPED_SLASHES));
+                break;
+
             case 'login':
                 $uid = (string)($req['uid'] ?? '');
                 if ($uid !== '') {
@@ -49,9 +59,21 @@ class Events
                 }
                 break;
 
+            case 'dm':
+                $to = (string)($req['to'] ?? '');
+                if ($to !== '') {
+                    Gateway::sendToUid($to, json_encode([
+                        'type' => 'dm',
+                        'from' => Gateway::getUidByClientId($clientId) ?? $clientId,
+                        'text' => (string)($req['text'] ?? ''),
+                    ], JSON_UNESCAPED_UNICODE));
+                }
+                break;
+
             case 'join':
                 $room = (string)($req['room'] ?? 'lobby');
                 Gateway::joinGroup($clientId, $room);
+                Gateway::sendToClient($clientId, json_encode(['type' => 'join_ok', 'room' => $room]));
                 Gateway::sendToGroup($room, json_encode([
                     'type' => 'joined',
                     'room' => $room,
@@ -59,14 +81,54 @@ class Events
                 ]), [$clientId]);
                 break;
 
+            case 'leave':
+                $room = (string)($req['room'] ?? 'lobby');
+                Gateway::leaveGroup($clientId, $room);
+                Gateway::sendToClient($clientId, json_encode(['type' => 'leave_ok', 'room' => $room]));
+                break;
+
             case 'say':
                 $room = (string)($req['room'] ?? 'lobby');
+                $excludeSelf = !empty($req['exclude_self']);
                 Gateway::sendToGroup($room, json_encode([
                     'type' => 'chat',
                     'room' => $room,
                     'from' => Gateway::getUidByClientId($clientId) ?? $clientId,
                     'text' => (string)($req['text'] ?? ''),
-                ], JSON_UNESCAPED_UNICODE));
+                ], JSON_UNESCAPED_UNICODE), $excludeSelf ? [$clientId] : null);
+                break;
+
+            case 'ctx_set':
+                $kv = is_array($req['kv'] ?? null) ? $req['kv'] : [];
+                Gateway::setContext($clientId, $kv);
+                Gateway::sendToClient($clientId, json_encode(['type' => 'ctx_ok']));
+                break;
+
+            case 'info':
+                Gateway::sendToClient($clientId, json_encode([
+                    'type' => 'info',
+                    'info' => Gateway::getClientInfo($clientId),
+                    'biz_pid' => getmypid(),
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+                break;
+
+            case 'slow':
+                // Simulate synchronous blocking DB/HTTP I/O inside BusinessWorker (capped to 2s)
+                $ms = max(10, min(2000, (int)($req['ms'] ?? 200)));
+                usleep($ms * 1000);
+                Gateway::sendToClient($clientId, json_encode([
+                    'type' => 'slow_done',
+                    'ms' => $ms,
+                    'biz_pid' => getmypid(),
+                ]));
+                break;
+
+            case 'echo_large':
+                Gateway::sendToClient($clientId, json_encode([
+                    'type' => 'large_ok',
+                    'len' => strlen((string)($req['data'] ?? '')),
+                    'sha1' => sha1((string)($req['data'] ?? '')),
+                ]));
                 break;
 
             default:
@@ -78,6 +140,11 @@ class Events
     public static function onOob(string $clientId, string $payload): void
     {
         // KCP 不可靠低延迟带外通道（如高频位置/状态快照，需开启 FEC）
+        if (str_starts_with($payload, 'room:')) {
+            [$room, $data] = explode(':', substr($payload, 5), 2);
+            Gateway::sendOobToGroup($room, "room-oob:{$room}:{$data}", [$clientId]);
+            return;
+        }
         Gateway::sendOobToClient($clientId, 'oob-ack:' . $payload);
     }
 

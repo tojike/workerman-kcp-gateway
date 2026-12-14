@@ -125,7 +125,7 @@ php examples/start_business.php start -d
 php examples/start_business.php reload
 ```
 
-或使用内置多容器 Docker 编排（PHP 8.3 JIT + `ext-event` + 4 KcpGateway + 8 BusinessWorker）：
+或使用内置多容器 Docker 编排（PHP 8.3 JIT + `ext-event` + 4 KcpGateway + 8 BusinessWorker，默认映射宿主机 **`19000/udp`** 避免与 `workerman-kcp` 默认 `9000/udp` 冲突）：
 
 ```bash
 cd docker
@@ -194,6 +194,9 @@ composer test
 
 # 2. 全链路多进程实网集成测试（Register + KcpGateway + BusinessWorker + AsyncKcpConnection，44 项断言）
 composer test:integration
+
+# 3. 零依赖 TypeScript 11 项全场景 E2E 测试（直连本地 Docker 集群 127.0.0.1:19000，Node 24 原生运行无需 npm install）
+node tests/ts/gateway_e2e.ts --host 127.0.0.1 --port 19000
 ```
 
 ---

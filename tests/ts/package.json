@@ -1,0 +1,8 @@
+{
+  "name": "workerman-kcp-gateway-ts-test",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node gateway_e2e.ts"
+  }
+}
