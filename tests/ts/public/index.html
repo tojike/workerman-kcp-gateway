@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Workerman-KCP-Gateway 可视化调试与测试控制台</title>
+  <style>
+    :root {
+      --bg: #0b1017;
+      --panel: #131a24;
+      --sub: #0e141d;
+      --border: #233042;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --accent: #3b82f6;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --cyan: #06b6d4;
+      --purple: #a855f7;
+      --pink: #ec4899;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 16px;
+      background: var(--bg); color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      font-size: 13px;
+    }
+    .wrap { max-width: 1400px; margin: 0 auto; display: grid; gap: 14px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; gap: 12px;
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; padding: 12px 16px;
+    }
+    .title-group { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.2px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 12px; padding: 4px 10px; border-radius: 999px;
+      background: #1a2433; border: 1px solid var(--border); color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .pill.ok { color: #86efac; border-color: #166534; background: #052e16; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .top-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    button {
+      border: 1px solid transparent; border-radius: 7px; padding: 7px 12px;
+      font-size: 12px; font-weight: 600; cursor: pointer; transition: filter 0.15s;
+    }
+    button:hover:not(:disabled) { filter: brightness(1.12); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-amber { background: #b45309; color: #fff; }
+    .btn-green { background: #15803d; color: #fff; }
+    .btn-purple { background: #7e22ce; color: #fff; }
+    .btn-pink { background: #be185d; color: #fff; }
+    .btn-ghost { background: #1a2433; color: var(--text); border-color: var(--border); }
+    .btn-danger { background: #7f1d1d; color: #fecaca; padding: 3px 8px; font-size: 11px; }
+    .main-grid { display: grid; grid-template-columns: 370px 1fr; gap: 14px; align-items: start; }
+    @media (max-width: 980px) { .main-grid { grid-template-columns: 1fr; } }
+    .stack { display: grid; gap: 14px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; padding: 14px;
+    }
+    .card h2 {
+      margin: 0 0 10px; font-size: 12px; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.6px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    input[type="text"], input[type="number"], select {
+      width: 100%; background: var(--sub); color: var(--text);
+      border: 1px solid var(--border); border-radius: 6px;
+      padding: 6px 8px; font-size: 12px; outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    .inline { display: flex; gap: 6px; align-items: center; }
+    .field { margin-bottom: 8px; }
+    .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+    .client-list { display: grid; gap: 8px; max-height: 360px; overflow-y: auto; }
+    .client-card {
+      background: var(--sub); border: 1px solid var(--border);
+      border-radius: 8px; padding: 9px 10px; cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .client-card.active { border-color: var(--accent); background: #142236; }
+    .client-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
+    .client-name { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; }
+    .swatch { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+    .meta {
+      font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      display: flex; flex-wrap: wrap; gap: 6px 10px; line-height: 1.4;
+    }
+    .meta b { color: var(--text); font-weight: 600; }
+    .tag {
+      display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 600;
+      background: #1e293b; color: #93c5fd; border: 1px solid #334155;
+    }
+    .tag.uid { color: #86efac; border-color: #166534; background: #052e16; }
+    .tag.room { color: #fde68a; border-color: #854d0e; background: #422006; }
+    .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+    .tab {
+      background: transparent; color: var(--muted); border: 1px solid transparent;
+      padding: 6px 12px; border-radius: 6px;
+    }
+    .tab.active { background: #1a2840; color: #93c5fd; border-color: #2c4368; }
+    .log-box {
+      background: #080c12; border: 1px solid var(--border); border-radius: 8px;
+      height: 410px; overflow-y: auto; padding: 8px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .log-line { display: flex; gap: 8px; align-items: baseline; line-height: 1.45; word-break: break-all; }
+    .log-ts { color: #566579; flex-shrink: 0; font-size: 11px; }
+    .log-badge {
+      flex-shrink: 0; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px;
+      text-transform: uppercase; min-width: 34px; text-align: center;
+    }
+    .k-tx { background: #1e3a5f; color: #7dd3fc; }
+    .k-rx { background: #14532d; color: #86efac; }
+    .k-oob { background: #581c87; color: #e9d5ff; }
+    .k-ext { background: #831843; color: #fbcfe8; }
+    .k-sys { background: #334155; color: #cbd5e1; }
+    .k-err { background: #7f1d1d; color: #fca5a5; }
+    .log-cli { font-weight: 600; flex-shrink: 0; }
+    .e2e-list { display: grid; gap: 6px; }
+    .e2e-item {
+      display: grid; grid-template-columns: 74px 1fr auto; gap: 10px; align-items: center;
+      background: var(--sub); border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px;
+    }
+    .st-pill {
+      font-size: 11px; font-weight: 700; text-align: center; padding: 3px 6px; border-radius: 5px;
+      text-transform: uppercase;
+    }
+    .st-pending { background: #1f2937; color: #9ca3af; }
+    .st-running { background: #1e3a8a; color: #93c5fd; }
+    .st-pass { background: #14532d; color: #86efac; }
+    .st-fail { background: #7f1d1d; color: #fca5a5; }
+    .e2e-detail { font-size: 11px; color: var(--cyan); font-family: ui-monospace, monospace; margin-top: 2px; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+    th, td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--muted); background: var(--sub); }
+    .action-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    @media (max-width: 720px) { .action-grid { grid-template-columns: 1fr; } }
+    .action-box { background: var(--sub); border: 1px solid var(--border); border-radius: 8px; padding: 9px; }
+    .action-box h3 { margin: 0 0 6px; font-size: 11px; color: var(--muted); font-weight: 600; }
+    .toast {
+      position: fixed; bottom: 18px; right: 18px; background: #14532d; color: #dcfce7;
+      border: 1px solid #22c55e; padding: 8px 14px; border-radius: 8px; font-size: 12px;
+      font-weight: 600; opacity: 0; pointer-events: none; transition: opacity 0.2s;
+    }
+    .toast.show { opacity: 1; }
+    .toast.err { background: #7f1d1d; border-color: #ef4444; color: #fee2e2; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title-group">
+      <h1>Workerman-KCP-Gateway 可视化控制台</h1>
+      <span id="clusterPill" class="pill ok"><span class="dot"></span><span id="clusterText">连接中...</span></span>
+      <span id="targetPill" class="pill">UDP 127.0.0.1:19000 · AES-256-GCM · FEC 4:2</span>
+    </div>
+    <div class="top-actions">
+      <button id="btnRunE2e" class="btn-primary">一键跑 11 项 E2E 测试</button>
+      <button id="btnReload" class="btn-amber">热重启 BusinessWorker (不断连)</button>
+      <button id="btnSnmp" class="btn-ghost">刷新 SNMP</button>
+    </div>
+  </header>
+
+  <div class="main-grid">
+    <!-- Left Sidebar -->
+    <div class="stack">
+      <section class="card">
+        <h2>
+          <span>模拟 KCP 客户端 (<span id="clientCount">0</span>)</span>
+          <span class="inline">
+            <button id="btnDemo3" class="btn-green" style="padding:4px 8px;font-size:11px;">+3 演示客户端</button>
+            <button id="btnAddClient" class="btn-primary" style="padding:4px 8px;font-size:11px;">+ 新建</button>
+          </span>
+        </h2>
+        <div id="clientList" class="client-list">
+          <div style="color:var(--muted);font-size:12px;padding:12px 4px;">点击「+3 演示客户端」或「+ 新建」通过 AES-256-GCM + FEC 4:2 连接 Gateway。</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>外部 PHP 跨容器主动推送 (Gateway::sendTo*)</h2>
+        <div class="row2">
+          <div class="field">
+            <label>目标类型</label>
+            <select id="extType">
+              <option value="uid">按 UID (sendToUid)</option>
+              <option value="group">按群组 (sendToGroup)</option>
+              <option value="all">全集群 (sendToAll)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>目标 UID / 群组名</label>
+            <input id="extTarget" type="text" value="alice" placeholder="alice / room-1" />
+          </div>
+        </div>
+        <div class="field">
+          <label>推送内容</label>
+          <input id="extText" type="text" value="系统通知：订单已支付" />
+        </div>
+        <div class="inline" style="justify-content:space-between;">
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer;">
+            <input id="extOob" type="checkbox" /> 走不可靠 KCP OOB 通道
+          </label>
+          <button id="btnExtPush" class="btn-pink">发起外部推送</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>网关连接参数</h2>
+        <div class="row2">
+          <div class="field"><label>KCP Host</label><input id="cfgHost" type="text" value="127.0.0.1" /></div>
+          <div class="field"><label>KCP Port (UDP)</label><input id="cfgPort" type="number" value="19000" /></div>
+        </div>
+        <div class="row3">
+          <div class="field"><label>FEC DS</label><input id="cfgDs" type="number" value="4" /></div>
+          <div class="field"><label>FEC PS</label><input id="cfgPs" type="number" value="2" /></div>
+          <div class="field"><label>Biz 容器名</label><input id="cfgContainer" type="text" value="kcp-gw-business" /></div>
+        </div>
+        <button id="btnSaveCfg" class="btn-ghost" style="width:100%;">保存参数（对新客户端与 E2E 生效）</button>
+      </section>
+    </div>
+
+    <!-- Right Main Panel -->
+    <div class="stack">
+      <section class="card">
+        <h2>
+          <span>客户端交互指令台 — 当前选中：<b id="selLabel" style="color:var(--text);">未选择</b></span>
+          <span class="inline">
+            <button id="btnPing" class="btn-ghost" style="padding:4px 9px;">Ping (测 RTT/PID)</button>
+            <button id="btnInfo" class="btn-ghost" style="padding:4px 9px;">查 KCP Info</button>
+            <button id="btnSlow" class="btn-amber" style="padding:4px 9px;">模拟 250ms 慢 SQL</button>
+          </span>
+        </h2>
+
+        <div class="action-grid">
+          <div class="action-box">
+            <h3>1. 绑定 UID &amp; 私聊 (bindUid / sendToUid)</h3>
+            <div class="inline" style="margin-bottom:6px;">
+              <input id="actUid" type="text" value="alice" placeholder="输入 uid" />
+              <button id="btnLogin" class="btn-green" style="flex-shrink:0;">绑定 UID</button>
+            </div>
+            <div class="inline">
+              <input id="actDmTo" type="text" value="alice" placeholder="目标 uid" style="width:95px;flex-shrink:0;" />
+              <input id="actDmText" type="text" value="你好，多端同步私聊！" />
+              <button id="btnDm" class="btn-primary" style="flex-shrink:0;">发私聊</button>
+            </div>
+          </div>
+
+          <div class="action-box">
+            <h3>2. 群组管理 &amp; 群聊 (joinGroup / sendToGroup)</h3>
+            <div class="inline" style="margin-bottom:6px;">
+              <input id="actRoom" type="text" value="room-1" placeholder="群组名" />
+              <button id="btnJoin" class="btn-green" style="flex-shrink:0;">加群</button>
+              <button id="btnLeave" class="btn-ghost" style="flex-shrink:0;">退群</button>
+            </div>
+            <div class="inline">
+              <input id="actSayText" type="text" value="大家好，这是群消息" />
+              <label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--muted);flex-shrink:0;">
+                <input id="actExclude" type="checkbox" checked /> 排除自己
+              </label>
+              <button id="btnSay" class="btn-primary" style="flex-shrink:0;">发群聊</button>
+            </div>
+          </div>
+
+          <div class="action-box">
+            <h3>3. 不可靠 KCP OOB 快发 (onOob / sendOobTo*)</h3>
+            <div class="inline">
+              <input id="actOob" type="text" value="room:room-1:x=120,y=85" placeholder="普通文本单播，或 room:群名:内容" />
+              <button id="btnOob" class="btn-purple" style="flex-shrink:0;">发 OOB</button>
+            </div>
+          </div>
+
+          <div class="action-box">
+            <h3>4. 自定义消息 / 原始文本回显</h3>
+            <div class="inline">
+              <input id="actRaw" type="text" value="hello workerman-kcp-gateway" placeholder="任意 JSON 或文本" />
+              <button id="btnRaw" class="btn-primary" style="flex-shrink:0;">发送</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="tabs">
+          <button class="tab active" data-tab="logs">实时消息 &amp; OOB 流水</button>
+          <button class="tab" data-tab="e2e">11 项 E2E 测试看板 <span id="e2eBadge"></span></button>
+          <button class="tab" data-tab="snmp">KcpGateway 多 Worker SNMP</button>
+          <div style="flex:1;"></div>
+          <button id="btnClearLogs" class="btn-ghost" style="padding:4px 9px;font-size:11px;">清空日志</button>
+        </div>
+
+        <div id="tab-logs">
+          <div id="logBox" class="log-box"></div>
+        </div>
+
+        <div id="tab-e2e" style="display:none;">
+          <div id="e2eList" class="e2e-list">
+            <div style="color:var(--muted);padding:12px;">点击顶部「一键跑 11 项 E2E 测试」开始自动验证加密握手、保序、多端 UID、群组、OOB、阻塞隔离、外部推送、热重启不断连与并发压测。</div>
+          </div>
+        </div>
+
+        <div id="tab-snmp" style="display:none;">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Gateway 内网地址</th>
+                  <th>Worker#</th>
+                  <th>活跃会话</th>
+                  <th>收包 (inPkts)</th>
+                  <th>发包 (outPkts)</th>
+                  <th>ARQ 重传</th>
+                  <th>FEC 恢复 (迟到)</th>
+                  <th>鉴权错 (csumErr)</th>
+                  <th>OOB 包</th>
+                </tr>
+              </thead>
+              <tbody id="snmpBody">
+                <tr><td colspan="9" style="text-align:center;color:var(--muted);">点击「刷新 SNMP」或等待自动采集...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let clients = [];
+let selectedId = null;
+
+function showToast(msg, isErr = false) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (isErr ? ' err' : '');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json();
+  if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function renderClients(list) {
+  clients = list;
+  $('clientCount').textContent = String(list.length);
+  if (list.length > 0 && !list.some((c) => c.id === selectedId)) {
+    selectedId = list[0].id;
+  } else if (list.length === 0) {
+    selectedId = null;
+  }
+  const sel = list.find((c) => c.id === selectedId);
+  $('selLabel').textContent = sel ? `${sel.label} (${sel.uid || '未绑定UID'})` : '未选择';
+
+  const box = $('clientList');
+  if (list.length === 0) {
+    box.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:12px 4px;">点击「+3 演示客户端」或「+ 新建」通过 AES-256-GCM + FEC 4:2 连接 Gateway。</div>';
+    return;
+  }
+  box.innerHTML = list.map((c) => {
+    const active = c.id === selectedId ? ' active' : '';
+    const uidTag = c.uid ? `<span class="tag uid">uid:${esc(c.uid)}</span>` : '';
+    const roomTags = c.rooms.map((r) => `<span class="tag room">#${esc(r)}</span>`).join(' ');
+    const rtt = c.lastRttMs !== null ? `${c.lastRttMs}ms` : '-';
+    return `
+      <div class="client-card${active}" data-id="${c.id}">
+        <div class="client-head">
+          <span class="client-name">
+            <span class="swatch" style="background:${c.color}"></span>
+            <span>${esc(c.label)}</span>
+            ${uidTag} ${roomTags}
+          </span>
+          <button class="btn-danger" data-del="${c.id}">断开</button>
+        </div>
+        <div class="meta">
+          <span>cid: <b>${c.clientId ? c.clientId.slice(0, 14) + '…' + c.clientId.slice(-4) : 'connecting...'}</b></span>
+          <span>biz_pid: <b>${c.bizPid || '-'}</b></span>
+          <span>RTT: <b>${rtt}</b></span>
+          <span>tx/rx/oob: <b>${c.txCount}/${c.rxCount}/${c.oobCount}</b></span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+$('clientList').addEventListener('click', async (e) => {
+  const del = e.target.closest('[data-del]');
+  if (del) {
+    e.stopPropagation();
+    await api('DELETE', `/api/clients/${encodeURIComponent(del.dataset.del)}`);
+    return;
+  }
+  const card = e.target.closest('[data-id]');
+  if (card) {
+    selectedId = card.dataset.id;
+    renderClients(clients);
+  }
+});
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
+
+function appendLog(ev) {
+  const box = $('logBox');
+  const div = document.createElement('div');
+  div.className = 'log-line';
+  div.innerHTML = `
+    <span class="log-ts">${esc(ev.ts)}</span>
+    <span class="log-badge k-${esc(ev.kind)}">${esc(ev.kind)}</span>
+    <span class="log-cli" style="color:${esc(ev.color)}">${esc(ev.clientLabel)}</span>
+    <span>${esc(ev.text)}</span>
+  `;
+  box.appendChild(div);
+  while (box.children.length > 300) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderE2e(state) {
+  $('btnRunE2e').disabled = Boolean(state.running);
+  $('btnRunE2e').textContent = state.running ? 'E2E 测试运行中...' : '一键跑 11 项 E2E 测试';
+  const list = state.cases || [];
+  if (list.length === 0) return;
+  const passed = list.filter((c) => c.status === 'pass').length;
+  const failed = list.filter((c) => c.status === 'fail').length;
+  $('e2eBadge').textContent = failed > 0 ? `(${passed}/${list.length} FAIL)` : `(${passed}/${list.length})`;
+  $('e2eList').innerHTML = list.map((c) => `
+    <div class="e2e-item">
+      <span class="st-pill st-${c.status}">${c.status}</span>
+      <div>
+        <div>${esc(c.name)}</div>
+        ${c.detail ? `<div class="e2e-detail">${esc(c.detail)}</div>` : ''}
+      </div>
+      <span style="color:var(--muted);font-family:monospace;">${c.durationMs !== null ? c.durationMs + 'ms' : '-'}</span>
+    </div>
+  `).join('');
+}
+
+function renderSnmp(snmp) {
+  const entries = Object.entries(snmp || {}).sort((a, b) => a[0].localeCompare(b[0]));
+  let totalSess = 0, totalPkts = 0, totalCsum = 0;
+  for (const [, s] of entries) {
+    totalSess += Number(s.sessions || 0);
+    totalPkts += Number(s.inPkts || 0);
+    totalCsum += Number(s.inCsumErrors || 0);
+  }
+  if (entries.length > 0) {
+    $('clusterText').textContent = `${entries.length} Gateway Workers · ${totalSess} 在线会话 · ${totalPkts} 收包 · ${totalCsum} 鉴权错`;
+    $('clusterPill').className = 'pill ' + (totalCsum === 0 ? 'ok' : '');
+  }
+  const tbody = $('snmpBody');
+  if (entries.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--muted);">暂无 SNMP 数据（确认 Docker 集群已启动）</td></tr>';
+    return;
+  }
+  tbody.innerHTML = entries.map(([addr, s]) => `
+    <tr>
+      <td><code>${esc(addr)}</code></td>
+      <td>#${s.workerId ?? '-'}</td>
+      <td><b>${s.sessions ?? 0}</b></td>
+      <td>${s.inPkts ?? 0}</td>
+      <td>${s.outPkts ?? 0}</td>
+      <td>${s.retransSegs ?? 0}</td>
+      <td>${s.fecRecovered ?? 0} (${s.fecRecoveredLate ?? 0})</td>
+      <td style="color:${(s.inCsumErrors ?? 0) === 0 ? 'var(--green)' : 'var(--red)'}">${s.inCsumErrors ?? 0}</td>
+      <td>${s.oobPackets ?? 0}</td>
+    </tr>
+  `).join('');
+}
+
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+  ['logs', 'e2e', 'snmp'].forEach((t) => {
+    $('tab-' + t).style.display = t === name ? '' : 'none';
+  });
+}
+document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+
+function requireSelected() {
+  if (!selectedId) {
+    showToast('请先在左侧新建或选择一个客户端', true);
+    return null;
+  }
+  return selectedId;
+}
+
+$('btnAddClient').addEventListener('click', async () => {
+  await api('POST', '/api/clients', {});
+});
+
+$('btnDemo3').addEventListener('click', async () => {
+  try {
+    const c1 = (await api('POST', '/api/clients', { label: 'alice-1' })).client;
+    const c2 = (await api('POST', '/api/clients', { label: 'alice-2' })).client;
+    const c3 = (await api('POST', '/api/clients', { label: 'bob' })).client;
+    setTimeout(async () => {
+      await api('POST', '/api/send', { id: c1.id, payload: { cmd: 'login', uid: 'alice' } });
+      await api('POST', '/api/send', { id: c2.id, payload: { cmd: 'login', uid: 'alice' } });
+      await api('POST', '/api/send', { id: c3.id, payload: { cmd: 'login', uid: 'bob' } });
+      await api('POST', '/api/send', { id: c1.id, payload: { cmd: 'join', room: 'room-1' } });
+      await api('POST', '/api/send', { id: c2.id, payload: { cmd: 'join', room: 'room-1' } });
+      await api('POST', '/api/send', { id: c3.id, payload: { cmd: 'join', room: 'room-1' } });
+    }, 350);
+    showToast('已创建 alice-1 / alice-2 / bob 并自动登录加入 room-1');
+  } catch (e) { showToast(e.message, true); }
+});
+
+$('btnPing').addEventListener('click', async () => {
+  const id = requireSelected(); if (!id) return;
+  await api('POST', '/api/send', { id, mode: 'ping' });
+});
+$('btnInfo').addEventListener('click', async () => {
+  const id = requireSelected(); if (!id) return;
+  await api('POST', '/api/send', { id, payload: { cmd: 'info' } });
+});
+$('btnSlow').addEventListener('click', async () => {
+  const id = requireSelected(); if (!id) return;
+  await api('POST', '/api/send', { id, payload: { cmd: 'slow', ms: 250 } });
+  showToast('已触发 250ms 同步慢业务，可立刻切另一个客户端点 Ping 验证不阻塞');
+});
+$('btnLogin').addEventListener('click', async () => {
+  const id = requireSelected(); if (!id) return;
+  await api('POST', '/api/send', { id, payload: { cmd: 'login', uid: $('actUid').value.trim() } });
+});
+$('btnDm').addEventListener('click', async () => {
+  const id = requireSelected(); if (!id) return;
+  await api('POST', '/api/send', { id, payload: { cmd: 'dm', to: $('actDmTo').value.trim(), text: $('actDmText').value } });
+});
+$('btnJoin').addEventListener('click', async () => {
+  const id = requireSelected(); if (!id) return;
+  await api('POST', '/api/send', { id, payload: { cmd: 'join', room: $('actRoom').value.trim() } });
+});
+$('btnLeave').addEventListener('click', async () => {
+  const id = requireSelected(); if (!id) return;
+  await api('POST', '/api/send', { id, payload: { cmd: 'leave', room: $('actRoom').value.trim() } });
+});
+$('btnSay').addEventListener('click', async () => {
+  const id = requireSelected(); if (!id) return;
+  await api('POST', '/api/send', { id, payload: { cmd: 'say', room: $('actRoom').value.trim(), text: $('actSayText').value, exclude_self: $('actExclude').checked } });
+});
+$('btnOob').addEventListener('click', async () => {
+  const id = requireSelected(); if (!id) return;
+  await api('POST', '/api/send', { id, mode: 'oob', payload: $('actOob').value });
+});
+$('btnRaw').addEventListener('click', async () => {
+  const id = requireSelected(); if (!id) return;
+  await api('POST', '/api/send', { id, payload: $('actRaw').value });
+});
+
+$('btnExtPush').addEventListener('click', async () => {
+  try {
+    await api('POST', '/api/external-push', {
+      targetType: $('extType').value,
+      target: $('extTarget').value.trim(),
+      text: $('extText').value,
+      oob: $('extOob').checked,
+    });
+    showToast('外部 PHP 跨容器推送成功');
+  } catch (e) { showToast(e.message, true); }
+});
+
+$('btnReload').addEventListener('click', async () => {
+  try {
+    await api('POST', '/api/reload');
+    showToast('已触发 BusinessWorker 热重启（SIGUSR1），点 Ping 查看新 biz_pid！');
+  } catch (e) { showToast(e.message, true); }
+});
+
+$('btnSnmp').addEventListener('click', async () => {
+  try {
+    const r = await api('GET', '/api/snmp');
+    renderSnmp(r.snmp);
+    showToast('SNMP 已刷新');
+  } catch (e) { showToast(e.message, true); }
+});
+
+$('btnRunE2e').addEventListener('click', async () => {
+  try {
+    switchTab('e2e');
+    await api('POST', '/api/e2e/run');
+  } catch (e) { showToast(e.message, true); }
+});
+
+$('btnClearLogs').addEventListener('click', async () => {
+  await api('DELETE', '/api/logs');
+});
+
+$('btnSaveCfg').addEventListener('click', async () => {
+  try {
+    const r = await api('POST', '/api/config', {
+      host: $('cfgHost').value,
+      port: Number($('cfgPort').value),
+      fecDs: Number($('cfgDs').value),
+      fecPs: Number($('cfgPs').value),
+      bizContainer: $('cfgContainer').value,
+    });
+    $('targetPill').textContent = `UDP ${r.config.host}:${r.config.port} · AES-256-GCM · FEC ${r.config.fecDs}:${r.config.fecPs}`;
+    showToast('连接参数已更新');
+  } catch (e) { showToast(e.message, true); }
+});
+
+// Live SSE stream
+const es = new EventSource('/api/events');
+es.addEventListener('init', (e) => {
+  const d = JSON.parse(e.data);
+  if (d.config) {
+    $('cfgHost').value = d.config.host;
+    $('cfgPort').value = d.config.port;
+    $('cfgDs').value = d.config.fecDs;
+    $('cfgPs').value = d.config.fecPs;
+    $('cfgContainer').value = d.config.bizContainer;
+    $('targetPill').textContent = `UDP ${d.config.host}:${d.config.port} · AES-256-GCM · FEC ${d.config.fecDs}:${d.config.fecPs}`;
+  }
+  renderClients(d.clients || []);
+  $('logBox').innerHTML = '';
+  for (const l of (d.logs || [])) appendLog(l);
+  renderE2e(d.e2e || {});
+  renderSnmp(d.snmp || {});
+});
+es.addEventListener('clients', (e) => renderClients(JSON.parse(e.data)));
+es.addEventListener('log', (e) => appendLog(JSON.parse(e.data)));
+es.addEventListener('logs_cleared', () => { $('logBox').innerHTML = ''; });
+es.addEventListener('e2e', (e) => renderE2e(JSON.parse(e.data)));
+es.addEventListener('snmp', (e) => renderSnmp(JSON.parse(e.data)));
+
+// Initial SNMP fetch
+api('GET', '/api/snmp').then((r) => renderSnmp(r.snmp)).catch(() => {});
+</script>
+</body>
+</html>

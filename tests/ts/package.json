@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node gateway_e2e.ts"
+    "test": "node gateway_e2e.ts",
+    "ui": "node ui.ts"
   }
 }

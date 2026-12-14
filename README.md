@@ -197,6 +197,9 @@ composer test:integration
 
 # 3. 零依赖 TypeScript 11 项全场景 E2E 测试（直连本地 Docker 集群 127.0.0.1:19000，Node 24 原生运行无需 npm install）
 node tests/ts/gateway_e2e.ts --host 127.0.0.1 --port 19000
+
+# 4. 启动本地可视化调试与测试控制台（打开 http://127.0.0.1:3010，支持多模拟客户端/群聊/OOB/外部推送/热重启/SNMP/一键 E2E）
+node tests/ts/ui.ts
 ```
 
 ---
