@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Workerman\KcpGateway;
 
 use Workerman\Connection\TcpConnection;
+use Workerman\KcpGateway\Lib\RegisterClient;
 use Workerman\Timer;
 use Workerman\Worker;
 use function array_values;
@@ -60,7 +61,7 @@ class Register extends Worker
      */
     public function getGatewayAddresses(): array
     {
-        return array_values($this->gatewayAddresses);
+        return array_values(array_unique($this->gatewayAddresses));
     }
 
     public function handleWorkerStart(Worker $worker): void
@@ -91,6 +92,14 @@ class Register extends Worker
 
         $event = $data['event'];
         if ($event === 'ping') {
+            if (isset($connection->context->watchdog)) {
+                $connection->context->lastSeen = hrtime(true);
+                $connection->send('{"event":"pong"}');
+            }
+            return;
+        }
+        if (!empty($connection->kcpGwAuthed)) {
+            $connection->close();
             return;
         }
 
@@ -108,10 +117,21 @@ class Register extends Worker
         }
         $connection->kcpGwAuthed = true;
 
+        $period = (float)($data['heartbeat'] ?? 0);
+        if ($period > 0 && ($event === 'gateway_connect' || $event === 'worker_connect')) {
+            $connection->context->lastSeen = hrtime(true);
+            $connection->send('{"event":"pong"}');
+            $connection->context->watchdog = Timer::repeat(max(1.0, $period), static function () use ($connection, $period): void {
+                if (hrtime(true) - $connection->context->lastSeen > 3e9 * $period) {
+                    $connection->destroy();
+                }
+            });
+        }
+
         switch ($event) {
             case 'gateway_connect':
                 $address = is_string($data['address'] ?? null) ? trim($data['address']) : '';
-                if ($address === '') {
+                if (!RegisterClient::isGatewayAddress($address)) {
                     $connection->close();
                     return;
                 }
@@ -143,6 +163,9 @@ class Register extends Worker
             Timer::del((int)$connection->kcpGwAuthTimer);
             $connection->kcpGwAuthTimer = 0;
         }
+        if (isset($connection->context->watchdog)) {
+            Timer::del($connection->context->watchdog);
+        }
         if (isset($this->gatewayAddresses[$connection->id])) {
             unset($this->gatewayAddresses[$connection->id]);
             $this->broadcastAddresses();
@@ -154,7 +177,7 @@ class Register extends Worker
     {
         $payload = json_encode([
             'event' => 'broadcast_addresses',
-            'addresses' => array_values($this->gatewayAddresses),
+            'addresses' => $this->getGatewayAddresses(),
         ], JSON_UNESCAPED_SLASHES);
 
         if ($target !== null) {

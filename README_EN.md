@@ -18,7 +18,7 @@ Inspired by Workerman's `GatewayWorker`, it decouples KCP network I/O from busin
 - **Clean Access / Business Separation**
   - `KcpGateway` (extends `KcpWorker`, `reloadable = false` by default): handles UDP/KCP ARQ, encryption, FEC, OOB, and local `uid`/`group` indices with zero blocking I/O.
   - `BusinessWorker` (`reloadable = true` by default): executes synchronous DB/HTTP/ORM logic freely. Running `php start_business.php reload` updates business code with **zero KCP client disconnects**.
-  - `Register`: lightweight stateless service discovery broadcasting live `KcpGateway` endpoints; auto-reconnects within 1s on restart without breaking active gateway-worker pipes.
+  - `Register` supports multiple independent endpoints. Workers merge snapshots from all available registries.
 - **Purpose-Built for KCP & Modern PHP**
   - **Native KCP OOB Channel**: `Events::onOob()` and `Gateway::sendOobToClient / sendOobToUid / sendOobToGroup`.
   - **Epoch-Guarded 28-char Hex `client_id`** (`lanIp(4B) + lanPort(2B) + epoch(4B) + connId(4B)`): O(1) gateway address decoding without querying Register; stale `client_id`s from before a Gateway restart are rejected automatically by `epoch` mismatch.
@@ -120,6 +120,18 @@ $snmp = Gateway::getGatewaySnmp();
 
 ---
 
+## Cluster deployment
+
+Configure the same `registerAddress` on KcpGateway, BusinessWorker and the external Gateway facade. It accepts a single endpoint, an array or a comma-separated list such as `REGISTER_ADDR=10.0.0.11:1236,10.0.0.12:1236`. Gateways register with every endpoint. Workers merge live snapshots and deduplicate addresses. Authenticated connections survive temporary omissions for `gatewayRemovalGrace` seconds (default 3, environment variable `GATEWAY_REMOVAL_GRACE`, zero removes immediately). If every registry disconnects, workers keep direct links until discovery recovers or TCP disconnects. External discovery throws if all sources fail after the cache expires.
+
+Use unique reachable IPv4 `LAN_IP` addresses. Restrict TCP access to Register and each `START_PORT + worker id` to trusted peers. Replace the demo secrets. Use UDP flow affinity and drain gateways before termination. Clients reconnect and restore state after gateway restarts. Treat worker keys as opaque. A business reload preserves KCP sessions but in-flight operations may need application acknowledgements and deduplication. Monitor `businessWorkers`, `internalQueuedBytes` and `forwardDrops` in SNMP. Setting both FEC shard counts to zero disables FEC and OOB.
+
+## Query and routing options
+
+Synchronous cluster queries use up to 64 parallel sockets under one RPC timeout, with separate discovery time. They still block the caller. Inspect `Gateway::getLastQueryFailures()` after a partial result. BusinessWorker supports `getAllClientCountAsync`, `getClientCountByGroupAsync`, `getClientIdByUidAsync` and `getGatewaySnmpAsync` with a final callback receiving the aggregate and a list of missing endpoints. Capture client IDs in the callback because event context resets after dispatch.
+
+`Workerman\KcpGateway\Lib\Context::$uid` holds the UID at message or OOB arrival. Upgrade gateways first. Optionally set `Gateway::$routeResolver` to a callback accepting the kind (`uid` or `group`), target IDs and known gateway addresses. Return the complete set of matching endpoints, including every device. Return null for uncertain indexes. Empty results, invalid endpoints and exceptions fall back to broadcast. An incomplete list of valid endpoints can miss deliveries.
+
 ## `Gateway` API Reference
 
 - **Reliable KCP Push**: `sendToClient`, `sendToAll`, `sendToUid`, `sendToGroup`
@@ -135,6 +147,7 @@ $snmp = Gateway::getGatewaySnmp();
 composer install
 composer test              # Unit tests (ClientId, binary Protocol, Context)
 composer test:integration  # Multi-process live E2E tests (Register + KcpGateway + BusinessWorker + AsyncKcpConnection)
+composer test:cluster      # Multi-Register failover, multi-gateway queries and Linux code reload
 node tests/ts/gateway_e2e.ts --host 127.0.0.1 --port 19000  # 11-scenario zero-dep TypeScript E2E against Docker cluster
 node tests/ts/ui.ts                                        # Interactive Web UI console at http://127.0.0.1:3010
 ```

@@ -10,7 +10,6 @@ declare(strict_types=1);
  */
 
 require_once __DIR__ . '/../vendor/autoload.php';
-require_once __DIR__ . '/Events.php';
 
 use Workerman\Events\Event;
 use Workerman\Kcp\KcpCrypto;
@@ -19,6 +18,13 @@ use Workerman\KcpGateway\KcpGateway;
 use Workerman\KcpGateway\Register;
 use Workerman\Protocols\Frame;
 use Workerman\Worker;
+
+// 让业务子进程首次使用 Events 时再加载，确保 reload 后读取新版业务代码。
+spl_autoload_register(static function (string $class): void {
+    if ($class === Events::class) {
+        require_once __DIR__ . '/Events.php';
+    }
+});
 
 if (extension_loaded('event')) {
     Worker::$eventLoopClass = Event::class;

@@ -40,6 +40,7 @@ class TestSession {
   public readonly errors: Error[] = [];
   public clientId = '';
   public conv = 0;
+  public bizPid = 0;
   private readonly tickTimer: NodeJS.Timeout;
   private msgWaiters: Array<(msg: string) => boolean> = [];
   private oobWaiters: Array<(oob: string) => boolean> = [];
@@ -71,6 +72,7 @@ class TestSession {
             if (j.type === 'welcome' && typeof j.client_id === 'string') {
               this.clientId = j.client_id;
               this.conv = Number(j.conv ?? 0);
+              this.bizPid = Number(j.biz_pid ?? 0);
             }
           } catch {
             // ignore non-JSON
@@ -306,26 +308,40 @@ async function main(): Promise<void> {
       }
     });
 
-    // 8. Blocking I/O isolation (250ms sync sleep in BusinessWorker does NOT stall other clients!)
+    // 8. Synchronous work stalls clients pinned to the same BusinessWorker. Measure cross-process isolation.
     await runCase('8. Blocking I/O isolation (250ms slow SQL in BusinessWorker vs fast client)', async () => {
-      // Trigger a 250ms synchronous blocking call on client a1
-      const slowDone = a1.waitForMsg((m) => m.includes('"slow_done"'), 4000, 'slow_done');
-      a1.sendJson({ cmd: 'slow', ms: 250 });
+      const extra: TestSession[] = [];
+      try {
+        let fast = [a2, b, c].find((s) => s.bizPid > 0 && s.bizPid !== a1.bizPid);
+        for (let i = 0; !fast && i < 8; i++) {
+          const candidate = new TestSession();
+          extra.push(candidate);
+          candidate.sendJson({ cmd: 'ping', seq: 0 });
+          await candidate.waitForMsg((m) => m.includes('"type":"welcome"'));
+          if (candidate.bizPid > 0 && candidate.bizPid !== a1.bizPid) fast = candidate;
+        }
+        assert.ok(a1.bizPid > 0 && fast, 'Isolation test requires two distinct BusinessWorker processes');
+        console.log(`       -> slow pid=${a1.bizPid}, fast pid=${fast.bizPid}`);
+        const slowDone = a1.waitForMsg((m) => m.includes('"slow_done"'), 4000, 'slow_done');
+        a1.sendJson({ cmd: 'slow', ms: 250 });
+        await sleep(20);
 
-      // Concurrently measure 10 rapid pings on client b (must NOT be stalled by a1's 250ms block)
-      const rtts: number[] = [];
-      for (let i = 1; i <= 10; i++) {
-        const seq = 900 + i;
-        const t0 = performance.now();
-        b.sendJson({ cmd: 'ping', seq, ts: t0 });
-        await b.waitForMsg((m) => m.includes(`"seq":${seq}`), 3000, `fast ping ${seq}`);
-        rtts.push(performance.now() - t0);
+        const rtts: number[] = [];
+        for (let i = 1; i <= 10; i++) {
+          const seq = 900 + i;
+          const t0 = performance.now();
+          fast.sendJson({ cmd: 'ping', seq, ts: t0 });
+          await fast.waitForMsg((m) => m.includes(`"seq":${seq}`), 3000, `fast ping ${seq}`);
+          rtts.push(performance.now() - t0);
+        }
+        await slowDone;
+        rtts.sort((x, y) => x - y);
+        const p95 = pct(rtts, 0.95);
+        console.log(`       -> fast client RTT during 250ms blocking call: p50=${pct(rtts, 0.5).toFixed(2)}ms p95=${p95.toFixed(2)}ms`);
+        assert.ok(p95 < 100, `Fast client P95 (${p95.toFixed(2)}ms) must stay well below 250ms blocking call`);
+      } finally {
+        for (const s of extra) s.close();
       }
-      await slowDone;
-      rtts.sort((x, y) => x - y);
-      const p95 = pct(rtts, 0.95);
-      console.log(`       -> fast client RTT during 250ms blocking call: p50=${pct(rtts, 0.5).toFixed(2)}ms p95=${p95.toFixed(2)}ms`);
-      assert.ok(p95 < 100, `Fast client P95 (${p95.toFixed(2)}ms) must stay well below 250ms blocking call`);
     });
 
     // 9. External cross-container push & SNMP audit (via docker exec)

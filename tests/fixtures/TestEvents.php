@@ -74,6 +74,18 @@ final class TestEvents
             Gateway::sendToClient($clientId, 'CTX:' . json_encode($ctx));
             return;
         }
+        if ($message === 'ASYNC') {
+            Gateway::sendToClient($clientId, 'UID-AT-ARRIVAL:' . Context::$uid);
+            $reply = static fn (string $key) => static function ($value, array $failed) use ($clientId, $key): void {
+                $count = is_array($value) ? count($value) : $value;
+                Gateway::sendToClient($clientId, "ASYNC-{$key}:{$count}:" . count($failed));
+            };
+            Gateway::getAllClientCountAsync($reply('COUNT'));
+            Gateway::getClientCountByGroupAsync('room-1', $reply('GROUP'));
+            Gateway::getClientIdByUidAsync('alice', $reply('UID'));
+            Gateway::getGatewaySnmpAsync($reply('SNMP'));
+            return;
+        }
         if ($message === 'WHOAMI') {
             Gateway::sendToClient($clientId, 'ME:' . Context::$clientId . '@' . Context::$gatewayAddress);
             return;

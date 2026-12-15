@@ -48,6 +48,7 @@
     },
     "scripts": {
         "test": "php tests/unit_test.php",
-        "test:integration": "php tests/integration_test.php"
+        "test:integration": "php tests/integration_test.php",
+        "test:cluster": "php tests/cluster_test.php"
     }
 }

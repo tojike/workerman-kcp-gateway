@@ -29,15 +29,18 @@ $pass = getenv('CRYPTO_PASS') ?: 'demo-pass';
 $salt = getenv('CRYPTO_SALT') ?: 'demo-salt';
 $key = KcpCrypto::pbkdf2Key($pass, $salt, 1024, 32);
 
+$ds = getenv('FEC_DS');
+$ps = getenv('FEC_PS');
+$idleTimeout = getenv('IDLE_TIMEOUT');
 $gateway->kcp
     ->setMtu(1400)
     ->setNoDelay(true, 20, 2, true)
     ->setWindowSize(256, 256)
     ->setAckNoDelay(true)
-    ->setFec((int)(getenv('FEC_DS') ?: 4), (int)(getenv('FEC_PS') ?: 2))
+    ->setFec($ds === false ? 4 : (int)$ds, $ps === false ? 2 : (int)$ps)
     ->setCrypto(KcpCrypto::MODE_AES_GCM, $key)
     ->setReadBuffer(4194304)
     ->setWriteBuffer(4194304)
-    ->setIdleTimeout((float)(getenv('IDLE_TIMEOUT') ?: 30.0));
+    ->setIdleTimeout($idleTimeout === false ? 30.0 : (float)$idleTimeout);
 
 Worker::runAll();

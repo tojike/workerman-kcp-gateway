@@ -6,16 +6,15 @@ namespace Workerman\KcpGateway;
 
 use RuntimeException;
 use Throwable;
-use Workerman\Connection\AsyncTcpConnection;
 use Workerman\Connection\TcpConnection;
 use Workerman\Kcp\KcpConnection;
 use Workerman\Kcp\KcpWorker;
 use Workerman\KcpGateway\Lib\ClientId;
 use Workerman\KcpGateway\Lib\Protocol;
+use Workerman\KcpGateway\Lib\RegisterClient;
 use Workerman\Timer;
 use Workerman\Worker;
 use function array_keys;
-use function array_values;
 use function count;
 use function gethostbyname;
 use function hash_equals;
@@ -47,8 +46,8 @@ class KcpGateway extends KcpWorker
     /** 内部 TCP 起始端口，每个 Worker 进程监听 startPort + worker->id */
     public int $startPort = 2900;
 
-    /** Register 服务地址（host:port） */
-    public string $registerAddress = '127.0.0.1:1236';
+    /** Register 地址，支持单个、逗号分隔或数组。 */
+    public string|array $registerAddress = '127.0.0.1:1236';
 
     /** 内部通信密钥（与 Register / BusinessWorker / Gateway 保持一致） */
     public string $secretKey = '';
@@ -81,9 +80,9 @@ class KcpGateway extends KcpWorker
     private string $lanAddress = '';
 
     private ?Worker $innerTcpWorker = null;
-    private ?AsyncTcpConnection $registerConnection = null;
-    private int $registerPingTimer = 0;
-    private int $registerReconnectTimer = 0;
+    private ?RegisterClient $registerClient = null;
+
+    private array $forwardDrops = ['noWorker' => 0, 'bufferFull' => 0, 'sendFailed' => 0];
 
     /** @var array<string, TcpConnection> workerKey => authenticated BusinessWorker TCP connection */
     private array $workerConnections = [];
@@ -151,6 +150,8 @@ class KcpGateway extends KcpWorker
     public function handleGatewayStart(KcpWorker $worker): void
     {
         $this->epoch = random_int(1, 0x7FFFFFFF);
+        // 不同接入进程错开轮询起点，减少同时启动时首批连接集中在同一个业务进程。
+        $this->rrCursor = random_int(0, 0x7FFFFFFF);
         $this->lanPort = $this->startPort + (int)$this->id;
 
         $ip = $this->lanIp;
@@ -165,7 +166,12 @@ class KcpGateway extends KcpWorker
         $this->lanAddress = "{$this->resolvedLanIp}:{$this->lanPort}";
 
         $this->startInnerTcpServer();
-        $this->connectToRegister();
+        $this->registerClient = new RegisterClient([
+            'event' => 'gateway_connect',
+            'address' => $this->lanAddress,
+            'secret_key' => $this->secretKey,
+        ], $this->pingInterval);
+        $this->registerClient->start($this->registerAddress);
 
         if ($this->userOnWorkerStart !== null) {
             ($this->userOnWorkerStart)($worker);
@@ -174,19 +180,8 @@ class KcpGateway extends KcpWorker
 
     public function handleGatewayStop(KcpWorker $worker): void
     {
-        if ($this->registerPingTimer > 0) {
-            Timer::del($this->registerPingTimer);
-            $this->registerPingTimer = 0;
-        }
-        if ($this->registerReconnectTimer > 0) {
-            Timer::del($this->registerReconnectTimer);
-            $this->registerReconnectTimer = 0;
-        }
-        if ($this->registerConnection !== null) {
-            $this->registerConnection->onClose = null;
-            $this->registerConnection->close();
-            $this->registerConnection = null;
-        }
+        $this->registerClient?->stop();
+        $this->registerClient = null;
         if ($this->innerTcpWorker !== null) {
             $this->innerTcpWorker->unlisten();
             $this->innerTcpWorker = null;
@@ -254,11 +249,13 @@ class KcpGateway extends KcpWorker
     {
         $workerConn = $this->selectBusinessWorker($conn, $cmd, $body);
         if ($workerConn === null) {
+            $this->forwardDrops['noWorker']++;
             return;
         }
 
         // Backpressure guard: prevent slow BusinessWorkers from OOMing KcpGateway
         if ($this->maxInternalSendBuffer > 0 && $workerConn->getSendBufferQueueSize() >= $this->maxInternalSendBuffer) {
+            $this->forwardDrops['bufferFull']++;
             if ($this->onBackpressureDrop !== null) {
                 try {
                     ($this->onBackpressureDrop)($conn, $cmd);
@@ -269,13 +266,18 @@ class KcpGateway extends KcpWorker
             return;
         }
 
-        $workerConn->send([
+        if ($cmd === Protocol::CMD_ON_MESSAGE || $cmd === Protocol::CMD_ON_OOB) {
+            $ext = $this->connMeta[$conn->id]['uid'] ?? '';
+        }
+        if ($workerConn->send([
             'cmd' => $cmd,
             'epoch' => $this->epoch,
             'connId' => $conn->id,
             'ext' => $ext,
             'body' => $body,
-        ]);
+        ]) === false) {
+            $this->forwardDrops['sendFailed']++;
+        }
     }
 
     private function selectBusinessWorker(KcpConnection $conn, int $cmd, string $body): ?TcpConnection
@@ -319,6 +321,7 @@ class KcpGateway extends KcpWorker
         $inner->protocol = Protocol::class;
 
         $inner->onConnect = function (TcpConnection $conn): void {
+            $conn->maxPackageSize = Protocol::MAX_PACKAGE_SIZE;
             $conn->maxSendBufferSize = max($this->maxInternalSendBuffer, 10485760);
             $conn->kcpGwAuthed = false;
             $conn->kcpGwRole = '';
@@ -357,6 +360,9 @@ class KcpGateway extends KcpWorker
     {
         $cmd = $pkt['cmd'];
         if ($cmd === Protocol::CMD_PING) {
+            if ($pkt['reqId'] && !empty($conn->kcpGwAuthed)) {
+                $this->sendResponse($conn, $pkt['reqId'], true);
+            }
             return;
         }
 
@@ -391,7 +397,7 @@ class KcpGateway extends KcpWorker
             }
 
             if ($pkt['reqId'] > 0) {
-                $this->sendResponse($conn, $pkt['reqId'], ['ok' => true, 'epoch' => $this->epoch]);
+                $this->sendResponse($conn, $pkt['reqId'], ['ok' => true, 'epoch' => $this->epoch, 'ping' => true]);
             }
             return;
         }
@@ -424,7 +430,7 @@ class KcpGateway extends KcpWorker
                 $ok = false;
                 $kcp = $this->resolveActiveKcpConn($epoch, $connId);
                 if ($kcp !== null) {
-                    $ok = $kcp->sendOob($body);
+                    $ok = $this->sendOobSafely($kcp, $body);
                 }
                 if ($reqId > 0) {
                     $this->sendResponse($conn, $reqId, $ok);
@@ -463,20 +469,16 @@ class KcpGateway extends KcpWorker
             case Protocol::CMD_SEND_OOB_TO_UID:
                 $uids = $ext !== '' ? (json_decode($ext, true) ?: []) : [];
                 $isOob = ($cmd === Protocol::CMD_SEND_OOB_TO_UID);
-                $sentIds = [];
-                foreach ((array)$uids as $uid) {
+                // 每个连接只绑定一个 UID，按 UID 去重即可。
+                foreach (array_unique((array)$uids) as $uid) {
                     $u = (string)$uid;
                     if (!isset($this->uidConnections[$u])) {
                         continue;
                     }
                     foreach ($this->uidConnections[$u] as $cid => $_) {
-                        if (isset($sentIds[$cid])) {
-                            continue;
-                        }
-                        $sentIds[$cid] = true;
                         $kcp = $this->connections[$cid] ?? null;
                         if ($kcp instanceof KcpConnection && !$kcp->isClosed()) {
-                            $isOob ? $kcp->sendOob($body) : $kcp->send($body, $raw);
+                            $isOob ? $this->sendOobSafely($kcp, $body) : $kcp->send($body, $raw);
                         }
                     }
                 }
@@ -490,6 +492,7 @@ class KcpGateway extends KcpWorker
                 $excludeMap = $this->buildEpochConnMap($exclude);
                 $isOob = ($cmd === Protocol::CMD_SEND_OOB_TO_GROUP);
                 $sentIds = [];
+                $multiGroup = count($groups) > 1;
                 foreach ($groups as $grp) {
                     $g = (string)$grp;
                     if (!isset($this->groupConnections[$g])) {
@@ -499,10 +502,12 @@ class KcpGateway extends KcpWorker
                         if (isset($excludeMap[$cid]) || isset($sentIds[$cid])) {
                             continue;
                         }
-                        $sentIds[$cid] = true;
+                        if ($multiGroup) {
+                            $sentIds[$cid] = true;
+                        }
                         $kcp = $this->connections[$cid] ?? null;
                         if ($kcp instanceof KcpConnection && !$kcp->isClosed()) {
-                            $isOob ? $kcp->sendOob($body) : $kcp->send($body, $raw);
+                            $isOob ? $this->sendOobSafely($kcp, $body) : $kcp->send($body, $raw);
                         }
                     }
                 }
@@ -661,9 +666,21 @@ class KcpGateway extends KcpWorker
                 $snap['epoch'] = $this->epoch;
                 $snap['workerId'] = (int)$this->id;
                 $snap['sessions'] = $this->getSessionCount();
+                $snap['businessWorkers'] = count($this->workerConnections);
+                $snap['forwardDrops'] = $this->forwardDrops;
+                $snap['internalQueuedBytes'] = 0;
+                foreach ($this->workerConnections as $worker) {
+                    $snap['internalQueuedBytes'] += $worker->getSendBufferQueueSize();
+                }
                 $this->sendResponse($conn, $reqId, $snap);
                 break;
         }
+    }
+
+    private function sendOobSafely(KcpConnection $connection, string $payload): bool
+    {
+        $limit = $connection->getOobMaxSize();
+        return $limit > 0 && strlen($payload) <= $limit && $connection->sendOob($payload);
     }
 
     private function resolveActiveKcpConn(int $epoch, int $connId): ?KcpConnection
@@ -710,60 +727,8 @@ class KcpGateway extends KcpWorker
         $conn->send([
             'cmd' => Protocol::CMD_RESPONSE,
             'reqId' => $reqId,
-            'body' => json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: 'null',
+            'body' => json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR),
         ]);
     }
 
-    // ==================== Register Client ====================
-
-    private function connectToRegister(): void
-    {
-        if ($this->registerConnection !== null) {
-            return;
-        }
-        $reg = new AsyncTcpConnection("text://{$this->registerAddress}");
-        $reg->onConnect = function (AsyncTcpConnection $c): void {
-            $c->send(json_encode([
-                'event' => 'gateway_connect',
-                'address' => $this->lanAddress,
-                'secret_key' => $this->secretKey,
-            ], JSON_UNESCAPED_SLASHES));
-
-            if ($this->registerPingTimer > 0) {
-                Timer::del($this->registerPingTimer);
-            }
-            if ($this->pingInterval > 0) {
-                $this->registerPingTimer = Timer::repeat($this->pingInterval, static function () use ($c): void {
-                    $c->send('{"event":"ping"}');
-                });
-            }
-        };
-
-        $reg->onClose = function (): void {
-            $this->registerConnection = null;
-            if ($this->registerPingTimer > 0) {
-                Timer::del($this->registerPingTimer);
-                $this->registerPingTimer = 0;
-            }
-            $this->scheduleRegisterReconnect();
-        };
-
-        $reg->onError = static function (): void {
-            // Reconnect handled by onClose
-        };
-
-        $this->registerConnection = $reg;
-        $reg->connect();
-    }
-
-    private function scheduleRegisterReconnect(): void
-    {
-        if ($this->registerReconnectTimer > 0) {
-            return;
-        }
-        $this->registerReconnectTimer = Timer::delay(1.0, function (): void {
-            $this->registerReconnectTimer = 0;
-            $this->connectToRegister();
-        });
-    }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Workerman\KcpGateway\BusinessWorker;
 use Workerman\KcpGateway\Gateway;
+use Workerman\KcpGateway\Lib\Context;
 use Workerman\Worker;
 
 /**
@@ -64,7 +65,7 @@ class Events
                 if ($to !== '') {
                     Gateway::sendToUid($to, json_encode([
                         'type' => 'dm',
-                        'from' => Gateway::getUidByClientId($clientId) ?? $clientId,
+                        'from' => Context::$uid ?? $clientId,
                         'text' => (string)($req['text'] ?? ''),
                     ], JSON_UNESCAPED_UNICODE));
                 }
@@ -93,7 +94,7 @@ class Events
                 Gateway::sendToGroup($room, json_encode([
                     'type' => 'chat',
                     'room' => $room,
-                    'from' => Gateway::getUidByClientId($clientId) ?? $clientId,
+                    'from' => Context::$uid ?? $clientId,
                     'text' => (string)($req['text'] ?? ''),
                 ], JSON_UNESCAPED_UNICODE), $excludeSelf ? [$clientId] : null);
                 break;

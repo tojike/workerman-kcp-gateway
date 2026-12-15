@@ -22,8 +22,9 @@ services:
     environment:
       KCP_LISTEN: "udp://[::]:9000"
       WORKERS: "${GATEWAY_WORKERS:-4}"
-      START_PORT: "2900"
-      REGISTER_ADDR: "register:1236"
+      START_PORT: "${START_PORT:-2900}"
+      LAN_IP: "${LAN_IP:-}"
+      REGISTER_ADDR: "${REGISTER_ADDR:-register:1236}"
       GW_SECRET: "${GW_SECRET:-change-me-secret}"
       CRYPTO_PASS: "${CRYPTO_PASS:-demo-pass}"
       CRYPTO_SALT: "${CRYPTO_SALT:-demo-salt}"
@@ -44,6 +45,7 @@ services:
       - kcp-gateway
     environment:
       WORKERS: "${BIZ_WORKERS:-8}"
-      REGISTER_ADDR: "register:1236"
+      GATEWAY_REMOVAL_GRACE: "${GATEWAY_REMOVAL_GRACE:-3}"
+      REGISTER_ADDR: "${REGISTER_ADDR:-register:1236}"
       GW_SECRET: "${GW_SECRET:-change-me-secret}"
     command: ["php", "/app/examples/start_business.php", "start"]

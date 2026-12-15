@@ -8,6 +8,7 @@ use Workerman\Connection\ConnectionInterface;
 use Workerman\KcpGateway\Lib\ClientId;
 use Workerman\KcpGateway\Lib\Context;
 use Workerman\KcpGateway\Lib\Protocol;
+use Workerman\KcpGateway\Lib\RegisterClient;
 
 $assertions = 0;
 
@@ -117,8 +118,22 @@ test('Context: fields & reset', function (): void {
     Context::$remoteAddress = '127.0.0.1:50000';
     Context::$localAddress = '127.0.0.1:9000';
     Context::$conv = 1234;
+    Context::$uid = 'alice';
     Context::reset();
+    check(Context::$uid === null, 'UID reset between events');
     check(Context::$clientId === '' && Context::$conv === 0 && Context::$gatewayAddress === '', 'Context::reset clears all fields');
+});
+
+test('Register endpoint normalization and snapshot validation', function (): void {
+    $expected = ['reg1:1236', 'reg2:1236'];
+    check(RegisterClient::addresses('reg1:1236, reg2:1236,reg1:1236') === $expected, 'Comma-separated addresses');
+    check(RegisterClient::addresses($expected) === $expected, 'Array addresses');
+    check(RegisterClient::addresses('127.0.0.1:1236') === ['127.0.0.1:1236'], 'Single address');
+    $event = ['event' => 'broadcast_addresses'];
+    check(RegisterClient::snapshot($event) === null, 'Missing list cannot clear gateways');
+    check(RegisterClient::snapshot($event + ['addresses' => []]) === [], 'Explicit empty list accepted');
+    check(RegisterClient::snapshot($event + ['addresses' => ['invalid']]) === null, 'Invalid endpoint rejected');
+    check(RegisterClient::snapshot($event + ['addresses' => ['10.0.0.1:2900', '10.0.0.1:2900']]) === ['10.0.0.1:2900'], 'Deduplicate endpoints');
 });
 
 echo "\nAll unit tests passed! ({$assertions} assertions)\n";

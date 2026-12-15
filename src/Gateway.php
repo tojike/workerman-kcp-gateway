@@ -7,11 +7,12 @@ namespace Workerman\KcpGateway;
 use RuntimeException;
 use Workerman\KcpGateway\Lib\ClientId;
 use Workerman\KcpGateway\Lib\Protocol;
+use Workerman\KcpGateway\Lib\RegisterClient;
+use Workerman\KcpGateway\Lib\ParallelQuery;
 use function array_keys;
 use function array_values;
 use function fclose;
 use function feof;
-use function fgets;
 use function fread;
 use function fwrite;
 use function is_array;
@@ -24,7 +25,6 @@ use function stream_set_timeout;
 use function stream_socket_client;
 use function strlen;
 use function substr;
-use function trim;
 use function unpack;
 use const STREAM_CLIENT_CONNECT;
 
@@ -33,12 +33,12 @@ use const STREAM_CLIENT_CONNECT;
  *
  * - 进程内推送（sendTo* / bindUid / joinGroup 等）：复用 BusinessWorker 常驻异步长连接，零建连开销；
  * - 同步查询（isOnline / getClientInfo / getGatewaySnmp 等）与外部脚本调用：使用带超时和断线重连的独立同步客户端连接，
- *   不阻塞事件循环，亦不会收到 Gateway 上行事件。
+ *   调用进程会等待结果，事件回调中可使用 Async 系列聚合查询。
  */
 final class Gateway
 {
     /** Register 地址（外部脚本调用前需配置；BusinessWorker 启动时自动注入） */
-    public static string $registerAddress = '127.0.0.1:1236';
+    public static string|array $registerAddress = '127.0.0.1:1236';
 
     /** 内部通信密钥 */
     public static string $secretKey = '';
@@ -59,6 +59,11 @@ final class Gateway
     private static float $cachedAt = 0.0;
 
     private static int $reqSeq = 1;
+    private static array $queryFailures = [];
+    private static array $cacheKey = [];
+
+    /** @var null|callable(string, list<string>, list<string>):?array */
+    public static $routeResolver = null;
 
     /** @internal 由 BusinessWorker 在 onWorkerStart 中自动调用 */
     public static function bindBusinessWorker(BusinessWorker $worker): void
@@ -76,6 +81,7 @@ final class Gateway
     /** 清理外部调用的 Gateway 地址缓存与同步连接池 */
     public static function clearCache(): void
     {
+        self::$cacheKey = self::$queryFailures = [];
         self::$cachedAddresses = [];
         self::$cachedAt = 0.0;
         self::closeSyncSockets();
@@ -154,7 +160,7 @@ final class Gateway
         }
         $ext = json_encode($uids, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '[]';
         $flags = $raw ? Protocol::FLAG_RAW : 0;
-        foreach (self::getAllGatewayAddresses() as $addr) {
+        foreach (self::pushTargets('uid', $uids) as $addr) {
             self::dispatchFireAndForget($addr, Protocol::CMD_SEND_TO_UID, $data, $ext, 0, 0, $flags);
         }
     }
@@ -175,11 +181,11 @@ final class Gateway
         }
         $excludeByGw = self::partitionClientIds($excludeClientId ?? []);
         $flags = $raw ? Protocol::FLAG_RAW : 0;
-        foreach (self::getAllGatewayAddresses() as $addr) {
-            $ext = json_encode([
-                'groups' => $groups,
-                'exclude' => $excludeByGw[$addr] ?? [],
-            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+        $default = json_encode(['groups' => $groups], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+        foreach (self::pushTargets('group', $groups) as $addr) {
+            $ext = isset($excludeByGw[$addr])
+                ? json_encode(['groups' => $groups, 'exclude' => $excludeByGw[$addr]], JSON_THROW_ON_ERROR)
+                : $default;
             self::dispatchFireAndForget($addr, Protocol::CMD_SEND_TO_GROUP, $data, $ext, 0, 0, $flags);
         }
     }
@@ -220,7 +226,7 @@ final class Gateway
             return;
         }
         $ext = json_encode($uids, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '[]';
-        foreach (self::getAllGatewayAddresses() as $addr) {
+        foreach (self::pushTargets('uid', $uids) as $addr) {
             self::dispatchFireAndForget($addr, Protocol::CMD_SEND_OOB_TO_UID, $payload, $ext);
         }
     }
@@ -239,11 +245,11 @@ final class Gateway
             return;
         }
         $excludeByGw = self::partitionClientIds($excludeClientId ?? []);
-        foreach (self::getAllGatewayAddresses() as $addr) {
-            $ext = json_encode([
-                'groups' => $groups,
-                'exclude' => $excludeByGw[$addr] ?? [],
-            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+        $default = json_encode(['groups' => $groups], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+        foreach (self::pushTargets('group', $groups) as $addr) {
+            $ext = isset($excludeByGw[$addr])
+                ? json_encode(['groups' => $groups, 'exclude' => $excludeByGw[$addr]], JSON_THROW_ON_ERROR)
+                : $default;
             self::dispatchFireAndForget($addr, Protocol::CMD_SEND_OOB_TO_GROUP, $payload, $ext);
         }
     }
@@ -413,18 +419,7 @@ final class Gateway
         if ($u === '') {
             return [];
         }
-        $result = [];
-        foreach (self::getAllGatewayAddresses() as $addr) {
-            $res = self::syncRpc($addr, Protocol::CMD_GET_CLIENTS_BY_UID, '', $u);
-            if (is_array($res)) {
-                foreach ($res as $cid) {
-                    if (is_string($cid)) {
-                        $result[] = $cid;
-                    }
-                }
-            }
-        }
-        return $result;
+        return self::queryAll(Protocol::CMD_GET_CLIENTS_BY_UID, $u);
     }
 
     public static function getUidByClientId(string $clientId): ?string
@@ -443,26 +438,12 @@ final class Gateway
         if ($g === '') {
             return 0;
         }
-        $total = 0;
-        foreach (self::getAllGatewayAddresses() as $addr) {
-            $res = self::syncRpc($addr, Protocol::CMD_GET_GROUP_COUNT, '', $g);
-            if (is_int($res)) {
-                $total += $res;
-            }
-        }
-        return $total;
+        return self::queryAll(Protocol::CMD_GET_GROUP_COUNT, $g);
     }
 
     public static function getAllClientCount(): int
     {
-        $total = 0;
-        foreach (self::getAllGatewayAddresses() as $addr) {
-            $res = self::syncRpc($addr, Protocol::CMD_GET_ALL_COUNT);
-            if (is_int($res)) {
-                $total += $res;
-            }
-        }
-        return $total;
+        return self::queryAll(Protocol::CMD_GET_ALL_COUNT);
     }
 
     /**
@@ -487,75 +468,144 @@ final class Gateway
      */
     public static function getGatewaySnmp(): array
     {
-        $out = [];
-        foreach (self::getAllGatewayAddresses() as $addr) {
-            $res = self::syncRpc($addr, Protocol::CMD_GET_SNMP);
-            if (is_array($res)) {
-                $out[$addr] = $res;
-            }
+        return self::queryAll(Protocol::CMD_GET_SNMP);
+    }
+
+    /** 上一次同步聚合查询中未返回结果的 Gateway 地址。 */
+    public static function getLastQueryFailures(): array
+    {
+        return self::$queryFailures;
+    }
+
+    /** 异步聚合回调签名为 function ($result, array $failedAddresses): void。 */
+    public static function getAllClientCountAsync(callable $callback): void
+    {
+        self::queryAsync(Protocol::CMD_GET_ALL_COUNT, '', $callback);
+    }
+
+    public static function getClientCountByGroupAsync(string|int $group, callable $callback): void
+    {
+        self::queryAsync(Protocol::CMD_GET_GROUP_COUNT, (string)$group, $callback);
+    }
+
+    public static function getClientIdByUidAsync(string|int $uid, callable $callback): void
+    {
+        self::queryAsync(Protocol::CMD_GET_CLIENTS_BY_UID, (string)$uid, $callback);
+    }
+
+    public static function getGatewaySnmpAsync(callable $callback): void
+    {
+        self::queryAsync(Protocol::CMD_GET_SNMP, '', $callback);
+    }
+
+    private static function queryAsync(int $cmd, string $ext, callable $callback): void
+    {
+        if (!self::$businessWorker) {
+            throw new RuntimeException('Async queries require a running BusinessWorker');
         }
-        return $out;
+        self::$businessWorker->queryGateways($cmd, $ext, self::$rpcTimeout,
+            static function (array $results, array $failed) use ($callback, $cmd): void {
+                $callback(self::aggregate($cmd, $results), $failed);
+            }
+        );
+    }
+
+    private static function aggregate(int $cmd, array $results): int|array
+    {
+        return match ($cmd) {
+            Protocol::CMD_GET_SNMP => array_filter($results, 'is_array'),
+            Protocol::CMD_GET_CLIENTS_BY_UID => array_values(array_filter(
+                array_merge(...array_values(array_filter($results, 'is_array'))), 'is_string'
+            )),
+            default => array_sum(array_filter($results, 'is_int')),
+        };
+    }
+
+    private static function queryAll(int $cmd, string $ext = ''): int|array
+    {
+        self::$queryFailures = [];
+        $addresses = self::getAllGatewayAddresses();
+        $id = self::nextRequestId();
+        $results = ParallelQuery::run(
+            $addresses,
+            Protocol::encodePacket($cmd, '', $ext, 0, 0, $id),
+            self::$rpcTimeout,
+            $id,
+            self::clientHello(0),
+            self::$syncSockets
+        );
+        self::$queryFailures = array_values(array_diff($addresses, array_keys($results)));
+        return self::aggregate($cmd, $results);
     }
 
     // ==================== Internal Transport Helpers ====================
 
-    /**
-     * @return list<string>
-     */
+    /** @return list<string> */
     public static function getAllGatewayAddresses(): array
     {
         if (self::$businessWorker !== null) {
-            $conns = self::$businessWorker->getGatewayConnections();
-            if ($conns !== []) {
-                return array_keys($conns);
-            }
-            $known = self::$businessWorker->getKnownGatewayAddresses();
-            if ($known !== []) {
-                return $known;
-            }
+            return self::$businessWorker->getQueryAddresses();
         }
-
-        $now = microtime(true);
-        if (self::$addressCacheTtl > 0 && self::$cachedAddresses !== [] && ($now - self::$cachedAt) < self::$addressCacheTtl) {
+        $registers = RegisterClient::addresses(self::$registerAddress);
+        $key = [$registers, self::$secretKey];
+        if (self::$cacheKey !== $key) {
+            self::clearCache();
+            self::$cacheKey = $key;
+        }
+        if (self::$cachedAddresses && microtime(true) - self::$cachedAt < self::$addressCacheTtl) {
             return self::$cachedAddresses;
         }
-
-        $sock = @stream_socket_client(
-            "tcp://" . self::$registerAddress,
-            $errno,
-            $errstr,
-            self::$rpcTimeout,
-            STREAM_CLIENT_CONNECT
-        );
-        if (!is_resource($sock)) {
-            throw new RuntimeException("Gateway failed to connect Register (" . self::$registerAddress . "): [{$errno}] {$errstr}");
-        }
-
-        stream_set_timeout($sock, (int)self::$rpcTimeout, (int)((self::$rpcTimeout - (int)self::$rpcTimeout) * 1_000_000));
-        $req = json_encode([
+        $request = json_encode([
             'event' => 'get_addresses',
             'secret_key' => self::$secretKey,
-        ], JSON_UNESCAPED_SLASHES) . "\n";
-        @fwrite($sock, $req);
-        $line = @fgets($sock);
-        @fclose($sock);
-
-        if (!is_string($line) || $line === '') {
-            return [];
+        ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+        $snapshots = ParallelQuery::run($registers, $request, self::$rpcTimeout);
+        if (!$snapshots) {
+            throw new RuntimeException('No Register returned a valid address list');
         }
-        $data = json_decode(trim($line), true);
-        if (!is_array($data) || !is_array($data['addresses'] ?? null)) {
-            return [];
-        }
-        $list = [];
-        foreach ($data['addresses'] as $a) {
-            if (is_string($a) && $a !== '') {
-                $list[] = $a;
+        $addresses = [];
+        foreach ($registers as $register) {
+            foreach ($snapshots[$register] ?? [] as $address) {
+                $addresses[$address] = true;
             }
         }
-        self::$cachedAddresses = $list;
-        self::$cachedAt = $now;
-        return $list;
+        self::$cachedAddresses = array_keys($addresses);
+        self::$cachedAt = microtime(true);
+        return self::$cachedAddresses;
+    }
+
+    /** 业务提供完整索引时只推到相关节点。未知、失效或异常时回退到全量。 */
+    private static function pushTargets(string $kind, array $keys): array
+    {
+        $all = self::$businessWorker !== null
+            ? array_keys(self::$businessWorker->getGatewayConnections())
+            : self::getAllGatewayAddresses();
+        if (self::$routeResolver === null) {
+            return $all;
+        }
+        try {
+            $targets = (self::$routeResolver)($kind, $keys, $all);
+            if (!is_array($targets) || !$targets || array_diff($targets, $all)) {
+                return $all;
+            }
+            return array_values(array_unique($targets));
+        } catch (\Throwable) {
+            return $all;
+        }
+    }
+
+    private static function nextRequestId(): int
+    {
+        self::$reqSeq = self::$reqSeq >= 0x7fffffff ? 1 : self::$reqSeq + 1;
+        return self::$reqSeq;
+    }
+
+    private static function clientHello(int $id): string
+    {
+        return Protocol::encodePacket(Protocol::CMD_WORKER_CONNECT, '', json_encode([
+            'role' => 'client',
+            'secret_key' => self::$secretKey,
+        ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), 0, 0, $id);
     }
 
     private static function dispatchFireAndForget(
@@ -620,10 +670,7 @@ final class Gateway
         int $connId = 0,
         int $flags = 0
     ): mixed {
-        $reqId = self::$reqSeq++;
-        if (self::$reqSeq >= 0x7FFFFFFF) {
-            self::$reqSeq = 1;
-        }
+        $reqId = self::nextRequestId();
         $wire = Protocol::encodePacket($cmd, $body, $ext, $epoch, $connId, $reqId, $flags);
 
         for ($attempt = 0; $attempt < 2; $attempt++) {
@@ -636,14 +683,13 @@ final class Gateway
                 continue;
             }
             $resp = self::readPacket($sock);
-            if ($resp === null) {
-                self::dropSyncSocket($address);
-                continue;
-            }
-            if ($resp['cmd'] === Protocol::CMD_RESPONSE && $resp['reqId'] === $reqId) {
+            if ($resp !== null && $resp['cmd'] === Protocol::CMD_RESPONSE && $resp['reqId'] === $reqId) {
                 return json_decode($resp['body'], true);
             }
             self::dropSyncSocket($address);
+            if (in_array($cmd, [Protocol::CMD_SEND_TO_ONE, Protocol::CMD_SEND_OOB_TO_ONE, Protocol::CMD_CLOSE_CLIENT], true)) {
+                return null; // 写入后未获得有效确认，不能盲目重发。
+            }
         }
         return null;
     }
@@ -674,18 +720,8 @@ final class Gateway
         stream_set_timeout($sock, (int)self::$rpcTimeout, (int)((self::$rpcTimeout - (int)self::$rpcTimeout) * 1_000_000));
 
         // Handshake as role=client (never receives Gateway upstream KCP events)
-        $reqId = self::$reqSeq++;
-        $authWire = Protocol::encodePacket(
-            Protocol::CMD_WORKER_CONNECT,
-            '',
-            json_encode([
-                'role' => 'client',
-                'secret_key' => self::$secretKey,
-            ], JSON_UNESCAPED_SLASHES) ?: '{}',
-            0,
-            0,
-            $reqId
-        );
+        $reqId = self::nextRequestId();
+        $authWire = self::clientHello($reqId);
         if (!self::writeAll($sock, $authWire)) {
             @fclose($sock);
             return null;

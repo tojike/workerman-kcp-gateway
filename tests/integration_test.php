@@ -17,94 +17,7 @@ use Workerman\KcpGateway\Gateway;
  * 使用真实 AsyncKcpConnection 客户端验证全套功能、外部跨进程推送与 Gateway 重启 epoch 防串号。
  */
 
-$assertions = 0;
-function check(bool $cond, string $msg): void
-{
-    global $assertions;
-    $assertions++;
-    if (!$cond) {
-        fwrite(STDERR, "[FAIL] {$msg}\n");
-        cleanup();
-        exit(1);
-    }
-}
-
-$tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'kcp_gw_test_' . getmypid();
-@mkdir($tmpDir, 0777, true);
-$eventLog = $tmpDir . DIRECTORY_SEPARATOR . 'events.log';
-
-$regPort = random_int(32000, 35000);
-$gwLanPort = $regPort + 10;
-$kcpPort = $regPort + 20;
-$secret = 'test-secret-' . random_int(1000, 9999);
-
-$procs = [];
-function spawnPhp(string $code, string $name): mixed
-{
-    global $procs, $tmpDir;
-    $script = $tmpDir . DIRECTORY_SEPARATOR . "{$name}.php";
-    file_put_contents($script, $code);
-    $cmd = [PHP_BINARY, $script, 'start'];
-    $logOut = $tmpDir . DIRECTORY_SEPARATOR . "{$name}.out.log";
-    $desc = [
-        0 => ['pipe', 'r'],
-        1 => ['file', $logOut, 'w'],
-        2 => ['file', $logOut, 'a'],
-    ];
-    $p = proc_open($cmd, $desc, $pipes);
-    if (!is_resource($p)) {
-        fwrite(STDERR, "[FATAL] Failed to spawn {$name}\n");
-        exit(1);
-    }
-    @fclose($pipes[0]);
-    $procs[$name] = $p;
-    return $p;
-}
-
-function stopProc(string $name): void
-{
-    global $procs;
-    if (isset($procs[$name]) && is_resource($procs[$name])) {
-        @proc_terminate($procs[$name]);
-        usleep(200_000);
-        @proc_close($procs[$name]);
-        unset($procs[$name]);
-    }
-}
-
-function cleanup(): void
-{
-    global $procs, $tmpDir;
-    foreach (array_keys($procs) as $name) {
-        stopProc($name);
-    }
-    Gateway::clearCache();
-    foreach (glob($tmpDir . DIRECTORY_SEPARATOR . '*') ?: [] as $f) {
-        @unlink($f);
-    }
-    @rmdir($tmpDir);
-}
-register_shutdown_function('cleanup');
-
-function waitTcpReady(int $port, float $timeoutSec = 5.0): bool
-{
-    $deadline = microtime(true) + $timeoutSec;
-    while (microtime(true) < $deadline) {
-        $s = @stream_socket_client("tcp://127.0.0.1:{$port}", $e1, $e2, 0.2);
-        if (is_resource($s)) {
-            @fclose($s);
-            return true;
-        }
-        usleep(50_000);
-    }
-    return false;
-}
-
-$autoload = var_export(realpath(__DIR__ . '/../vendor/autoload.php'), true);
-$eventsFile = var_export(realpath(__DIR__ . '/fixtures/TestEvents.php'), true);
-$eventLogExport = var_export($eventLog, true);
-$secretExport = var_export($secret, true);
-$tmpDirExport = var_export($tmpDir, true);
+require __DIR__ . '/process_helpers.php';
 
 // 1. Spawn Register
 spawnPhp(<<<PHP
@@ -242,6 +155,7 @@ $loop->delay(0.35, static function () use ($c1, $c2, $c3): void {
 
 $loop->delay(0.70, static function () use ($c1, $c3): void {
     $c1->send('CTXGET');
+    $c1->send('ASYNC');
     $c1->send('GROUP:room-1:hello-room');   // excludes c1 -> c2 & c3 receive
     $c3->send('UID:alice:dm-from-bob');     // both c1 & c2 receive
     $c1->sendOob('OOBGRP:room-1:tick-99');  // excludes c1 -> c2 & c3 receive OOB
@@ -299,6 +213,12 @@ check($extChecksDone, 'External checks block executed');
 check(in_array('BOUND:alice', $rx1, true) && in_array('BOUND:alice', $rx2, true) && in_array('BOUND:bob', $rx3, true), 'All clients received BOUND replies');
 check(in_array('CTX:{"role":"leader"}', $rx1, true), 'In-process BusinessWorker Gateway::getContext works');
 check(in_array("ME:{$cid1}@127.0.0.1:{$gwLanPort}", $rx1, true), 'Context::$clientId & $gatewayAddress populated in onMessage');
+
+check(in_array('UID-AT-ARRIVAL:alice', $rx1, true), 'Bound UID propagated in message context');
+check(in_array('ASYNC-COUNT:3:0', $rx1, true), 'Async query returned 3 clients without failed nodes');
+check(in_array('ASYNC-GROUP:3:0', $rx1, true), 'Concurrent group query completed independently');
+check(in_array('ASYNC-UID:2:0', $rx1, true), 'Async UID lookup returned both devices');
+check(in_array('ASYNC-SNMP:1:0', $rx1, true), 'Async SNMP reports 1 gateway');
 
 // Verify strict FIFO ordering of SEQ-1..SEQ-5 (sticky routing guarantee)
 $seqs = array_values(array_filter($rx1, static fn (string $m): bool => str_starts_with($m, 'ECHO:SEQ-')));
